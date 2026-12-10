@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ブロック崩し</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: #0f172a;
+      --border: #394c70;
+      --text: #e5edff;
+      --muted: #9fb0c7;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background:
+        radial-gradient(circle at top, #15233d 0%, var(--bg) 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Meiryo, sans-serif;
+      user-select: none;
+    }
+
+    main {
+      width: min(100%, 940px);
+      padding: 18px;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      text-align: center;
+      font-size: clamp(24px, 5vw, 38px);
+      letter-spacing: 0.22em;
+      text-shadow: 0 0 22px rgba(90, 160, 255, 0.18);
+    }
+
+    .lead {
+      text-align: center;
+      color: var(--muted);
+      margin: 0 0 14px;
+      font-size: 14px;
+    }
+
+    .hud {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(88px, 1fr));
+      gap: 10px;
+      margin: 0 auto 14px;
+      max-width: 900px;
+    }
+
+    .stat {
+      background: rgba(15, 23, 42, 0.86);
+      border: 1px solid rgba(130, 160, 210, 0.22);
+      border-radius: 14px;
+      padding: 10px 12px;
+      text-align: center;
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+
+    .stat span {
+      display: block;
+      margin-top: 4px;
+      font-size: 22px;
+      font-weight: 800;
+      color: #fff;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stage {
+      display: flex;
+      justify-content: center;
+      width: 100%;
+    }
+
+    canvas {
+      width: 100%;
+      max-width: 860px;
+      aspect-ratio: 4 / 3;
+      height: auto;
+      background: #02050f;
+      border: 2px solid var(--border);
+      border-radius: 20px;
+      box-shadow:
+        0 18px 55px rgba(0, 0, 0, 0.45),
+        inset 0 0 45px rgba(90, 160, 255, 0.06);
+      touch-action: none;
+      cursor: crosshair;
+    }
+
+    .tips {
+      margin-top: 14px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.8;
+    }
+
+    kbd {
+      display: inline-block;
+      padding: 2px 8px;
+      margin: 0 2px;
+      border: 1px solid rgba(130, 160, 210, 0.32);
+      border-radius: 7px;
+      background: rgba(30, 45, 70, 0.9);
+      color: #fff;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+    }
+
+    @media (max-width: 680px) {
+      .hud {
+        grid-template-columns: repeat(2, minmax(100px, 1fr));
+      }
+
+      .stat span {
+        font-size: 19px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>BLOCK BREAKOUT</h1>
+    <p class="lead">ブラウザで遊べるブロック崩しゲーム</p>
+
+    <div class="hud">
+      <div class="stat">SCORE<span id="score">0</span></div>
+      <div class="stat">LIVES<span id="lives">3</span></div>
+      <div class="stat">LEVEL<span id="level">1</span></div>
+      <div class="stat">HIGH<span id="highScore">0</span></div>
+    </div>
+
+    <div class="stage">
+      <canvas id="game"></canvas>
+    </div>
+
+    <p class="tips">
+      <kbd>←</kbd><kbd>→</kbd> または <kbd>A</kbd><kbd>D</kbd> : パッド移動<br />
+      <kbd>Space</kbd> : 発射 / 再開 / 次レベル / ゲームオーバーからやり直し<br />
+      <kbd>P</kbd> : ポーズ<br />
+      マウス移動、タッチ操作でも遊べます。
+    </p>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const canvas = document.getElementById("game");
+      const ctx = canvas.getContext("2d");
+
+      const W = 800;
+      const H = 600;
+      canvas.width = W;
+      canvas.height = H;
+
+      const scoreEl = document.getElementById("score");
+      const livesEl = document.getElementById("lives");
+      const levelEl = document.getElementById("level");
+      const highEl = document.getElementById("highScore");
+
+      const HIGH_SCORE_KEY = "block-breakout-highscore";
+
+      const PADDLE_WIDTH = 112;
+      const PADDLE_HEIGHT = 14;
+      const PADDLE_Y = H - 50;
+      const PADDLE_SPEED = 640;
+
+      const BALL_RADIUS = 8;
+      const BASE_SPEED = 330;
+      const MAX_SPEED = 690;
+
+      const COLORS = [
+        "#ff5f6d",
+        "#ff8a5c",
+        "#ffd166",
+        "#4dd487",
+        "#4d9de0",
+        "#8f7dff",
+        "#ff79c6"
+      ];
+
+      function clamp(value, min, max) {
+        return Math.max(min, Math.min(max, value));
+      }
+
+      function readHighScore() {
+        try {
+          const value = Number(localStorage.getItem(HIGH_SCORE_KEY));
+          return Number.isFinite(value) ? value : 0;
+        } catch {
+          return 0;
+        }
+      }
+
+      function saveHighScore() {
+        try {
+          localStorage.setItem(HIGH_SCORE_KEY, String(game.highscore));
+        } catch {
+          // localStorageが使えない環境では無視
+        }
+      }
+
+      function updateHUD() {
+        if (game.score > game.highscore) {
+          game.highscore = game.score;
+        }
+
+        scoreEl.textContent = game.score;
+        livesEl.textContent = game.lives;
+        levelEl.textContent = game.level;
+        highEl.textContent = game.highscore;
+
+        saveHighScore();
+      }
+
+      const game = {
+        state: "ready", // ready / playing / paused / levelclear / gameover
+        score: 0,
+        lives: 3,
+        level: 1,
+        highscore: readHighScore(),
+        bricks: [],
+        paddle: {
+          x: (W - PADDLE_WIDTH) / 2,
+          y: PADDLE_Y,
+          w: PADDLE_WIDTH,
+          h: PADDLE_HEIGHT,
+          speed: PADDLE_SPEED,
+          target: W / 2
+        },
+        ball: {
+          x: W / 2,
+          y: PADDLE_Y - BALL_RADIUS - 1,
+          r: BALL_RADIUS,
+          vx: 0,
+          vy: 0,
+          stuck: true
+        },
+        input: {
+          left: false,
+          right: false
+        }
+      };
+
+      function makeBricks() {
+        const cols = 10;
+        const rows = Math.min(7, 3 + game.level);
+        const marginX = 36;
+        const top = 70;
+        const gap = 7;
+        const brickH = 22;
+        const brickW = (W - marginX * 2 - (cols - 1) * gap) / cols;
+
+        game.bricks = [];
+
+        for (let row = 0; row < rows; row++) {
+          const color = COLORS[row % COLORS.length];
+
+          for (let col = 0; col < cols; col++) {
+            game.bricks.push({
+              x: marginX + col * (brickW + gap),
+              y: top + row * (brickH + gap),
+              w: brickW,
+              h: brickH,
+              color,
+              alive: true,
+              score: (rows - row) * 10
+            });
+          }
+        }
+      }
+
+      function resetBall() {
+        const b = game.ball;
+        b.x = game.paddle.x + game.paddle.w / 2;
+        b.y = game.paddle.y - b.r - 1;
+        b.vx = 0;
+        b.vy = 0;
+        b.stuck = true;
+      }
+
+      function startNewGame() {
+        game.score = 0;
+        game.lives = 3;
+        game.level = 1;
+        game.state = "ready";
+
+        makeBricks();
+        resetBall();
+        updateHUD();
+      }
+
+      function nextLevel() {
+        if (game.state !== "levelclear") return;
+
+        game.level += 1;
+        game.state = "ready";
+
+        makeBricks();
+        resetBall();
+        updateHUD();
+      }
+
+      function serve() {
+        if (game.state !== "ready") return;
+
+        const speed = Math.min(
+          MAX_SPEED,
+          BASE_SPEED + (game.level - 1) * 30
+        );
+
+        const angle = (Math.random() * 2 - 1) * 0.62; // 約 ±35度
+
+        game.ball.vx = Math.sin(angle) * speed;
+        game.ball.vy = -Math.cos(angle) * speed;
+        game.ball.stuck = false;
+
+        game.state = "playing";
+      }
+
+      function togglePause() {
+        if (game.state === "playing") {
+          game.state = "paused";
+        } else if (game.state === "paused") {
+          game.state = "playing";
+        }
+      }
+
+      function loseLife() {
+        game.lives -= 1;
+        resetBall();
+        updateHUD();
+
+        if (game.lives <= 0) {
+          game.state = "gameover";
+        } else {
+          game.state = "ready";
+        }
+      }
+
+      function performAction() {
+        if (game.state === "ready") {
+          serve();
+        } else if (game.state === "levelclear") {
+          nextLevel();
+        } else if (game.state === "gameover") {
+          startNewGame();
+        } else if (game.state === "paused") {
+          game.state = "playing";
+        }
+      }
+
+      function updatePaddle(dt) {
+        const p = game.paddle;
+
+        const dir =
+          (game.input.right ? 1 : 0) -
+          (game.input.left ? 1 : 0);
+
+        if (dir !== 0) {
+          p.x += dir * p.speed * dt;
+          p.target = p.x + p.w / 2;
+        } else {
+          const targetLeft = clamp(p.target - p.w / 2, 0, W - p.w);
+          const follow = Math.min(1, 18 * dt);
+          p.x += (targetLeft - p.x) * follow;
+        }
+
+        p.x = clamp(p.x, 0, W - p.w);
+        p.target = p.x + p.w / 2;
+      }
+
+      function collideWalls(b) {
+        // 上壁
+        if (b.y - b.r < 0) {
+          b.y = b.r;
+          b.vy = Math.abs(b.vy);
+        }
+
+        // 左壁
+        if (b.x - b.r < 0) {
+          b.x = b.r;
+          b.vx = Math.abs(b.vx);
+        }
+
+        // 右壁
+        if (b.x + b.r > W) {
+          b.x = W - b.r;
+          b.vx = -Math.abs(b.vx);
+        }
+      }
+
+      function collidePaddle(b) {
+        const p = game.paddle;
+
+        if (b.vy <= 0) return;
+
+        const expandedLeft = p.x - b.r;
+        const expandedRight = p.x + p.w + b.r;
+        const expandedTop = p.y - b.r;
+        const expandedBottom = p.y + p.h + b.r;
+
+        if (
+          b.x < expandedLeft ||
+          b.x > expandedRight ||
+          b.y < expandedTop ||
+          b.y > expandedBottom
+        ) {
+          return;
+        }
+
+        b.y = expandedTop;
+
+        const center = p.x + p.w / 2;
+        const hit = clamp((b.x - center) / (p.w / 2), -1, 1);
+
+        const maxAngle = 1.15; // 約66度
+        const angle = hit * maxAngle;
+
+        let speed = Math.hypot(b.vx, b.vy);
+        speed = clamp(speed + 8, 200, MAX_SPEED);
+
+        b.vx = Math.sin(angle) * speed;
+        b.vy = -Math.cos(angle) * speed;
+      }
+
+      function collideBricks(b) {
+        for (const brick of game.bricks) {
+          if (!brick.alive) continue;
+
+          const cx = brick.x + brick.w / 2;
+          const cy = brick.y + brick.h / 2;
+
+          const overlapX = (b.r + brick.w / 2) - Math.abs(b.x - cx);
+          const overlapY = (b.r + brick.h / 2) - Math.abs(b.y - cy);
+
+          if (overlapX <= 0 || overlapY <= 0) continue;
+
+          brick.alive = false;
+          game.score += brick.score;
+          updateHUD();
+
+          if (overlapX < overlapY) {
+            // 横から衝突
+            if (b.x < cx) {
+              b.x = brick.x - b.r;
+              b.vx = -Math.abs(b.vx);
+            } else {
+              b.x = brick.x + brick.w + b.r;
+              b.vx = Math.abs(b.vx);
+            }
+          } else {
+            // 上または下から衝突
+            if (b.y < cy) {
+              b.y = brick.y - b.r;
+              b.vy = -Math.abs(b.vy);
+            } else {
+              b.y = brick.y + brick.h + b.r;
+              b.vy = Math.abs(b.vy);
+            }
+          }
+
+          if (game.bricks.every((item) => !item.alive)) {
+            game.state = "levelclear";
+            resetBall();
+            updateHUD();
+          }
+
+          return true;
+        }
+
+        return false;
+      }
+
+      function updateBall(dt) {
+        const b = game.ball;
+
+        const moveLength = Math.hypot(b.vx, b.vy) * dt;
+        const steps = Math.max(1, Math.ceil(moveLength / Math.max(3, b.r)));
+        const subDt = dt / steps;
+
+        for (let i = 0; i < steps; i++) {
+          b.x += b.vx * subDt;
+          b.y += b.vy * subDt;
+
+          collideWalls(b);
+
+          if (game.state !== "playing") return;
+
+          collidePaddle(b);
+
+          if (game.state !== "playing") return;
+
+          collideBricks(b);
+
+          if (game.state !== "playing") return;
+
+          // 床に落ちた
+          if (b.y + b.r >= H) {
+            loseLife();
+            return;
+          }
+        }
+      }
+
+      function update(dt) {
+        if (game.state === "paused" || game.state === "gameover") return;
+
+        updatePaddle(dt);
+
+        if (game.state === "playing") {
+          updateBall(dt);
+        }
+
+        if (game.state === "ready" || game.state === "levelclear") {
+          game.ball.x = game.paddle.x + game.paddle.w / 2;
+          game.ball.y = game.paddle.y - game.ball.r - 1;
+        }
+      }
+
+      function drawBackground() {
+        const grad = ctx.createLinearGradient(0, 0, 0, H);
+        grad.addColorStop(0, "#111d31");
+        grad.addColorStop(1, "#030712");
+
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.strokeStyle = "rgba(125, 160, 220, 0.06)";
+        ctx.lineWidth = 1;
+
+        for (let x = 40; x < W; x += 40) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, H);
+          ctx.stroke();
+        }
+
+        for (let y = 40; y < H; y += 40) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(W, y);
+          ctx.stroke();
+        }
+      }
+
+      function drawBricks() {
+        for (const brick of game.bricks) {
+          if (!brick.alive) continue;
+
+          ctx.fillStyle = brick.color;
+          ctx.fillRect(brick.x, brick.y, brick.w, brick.h);
+
+          ctx.fillStyle = "rgba(255,255,255,0.26)";
+          ctx.fillRect(brick.x, brick.y, brick.w, 4);
+
+          ctx.fillStyle = "rgba(0,0,0,0.18)";
+          ctx.fillRect(brick.x, brick.y + brick.h - 4, brick.w, 4);
+        }
+      }
+
+      function drawPaddle() {
+        const p = game.paddle;
+
+        const grad = ctx.createLinearGradient(p.x, p.y, p.x, p.y + p.h);
+        grad.addColorStop(0, "#ffffff");
+        grad.addColorStop(1, "#c7d2e3");
+
+        ctx.fillStyle = grad;
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+
+        ctx.fillStyle = "rgba(255,255,255,0.32)";
+        ctx.fillRect(p.x, p.y, p.w, 3);
+      }
+
+      function drawBall() {
+        const b = game.ball;
+
+        ctx.save();
+        ctx.shadowColor = "rgba(125, 211, 252, 0.9)";
+        ctx.shadowBlur = 18;
+
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+
+        ctx.fillStyle = "rgba(255,255,255,0.65)";
+        ctx.beginPath();
+        ctx.arc(b.x - 2, b.y - 2, b.r * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      function drawOverlay(title, subtitle) {
+        ctx.fillStyle = "rgba(3, 8, 18, 0.68)";
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 44px system-ui, sans-serif";
+        ctx.fillText(title, W / 2, H / 2 - 24);
+
+        ctx.fillStyle = "#d5deea";
+        ctx.font = "17px system-ui, sans-serif";
+        ctx.fillText(subtitle, W / 2, H / 2 + 32);
+      }
+
+      function draw() {
+        drawBackground();
+        drawBricks();
+        drawPaddle();
+        drawBall();
+
+        if (game.state === "ready") {
+          drawOverlay("READY", "SPACE / タップ で発射");
+        } else if (game.state === "paused") {
+          drawOverlay("PAUSED", "P / タップ で再開");
+        } else if (game.state === "levelclear") {
+          drawOverlay("LEVEL CLEAR", "SPACE / タップ で次レベル");
+        } else if (game.state === "gameover") {
+          drawOverlay("GAME OVER", "SPACE / タップ で再開");
+        }
+      }
+
+      let lastTime = 0;
+
+      function loop(now) {
+        const dt = lastTime ? Math.min((now - lastTime) / 1000, 0.05) : 0;
+        lastTime = now;
+
+        update(dt);
+        draw();
+
+        requestAnimationFrame(loop);
+      }
+
+      function setPointerTarget(clientX) {
+        const rect = canvas.getBoundingClientRect();
+        const scale = W / rect.width;
+        const x = (clientX - rect.left) * scale;
+
+        game.paddle.target = clamp(
+          x,
+          game.paddle.w / 2,
+          W - game.paddle.w / 2
+        );
+      }
+
+      window.addEventListener("keydown", (event) => {
+        if (event.code === "ArrowLeft" || event.code === "KeyA") {
+          game.input.left = true;
+        }
+
+        if (event.code === "ArrowRight" || event.code === "KeyD") {
+          game.input.right = true;
+        }
+
+        if (event.code === "Space") {
+          performAction();
+          event.preventDefault();
+        }
+
+        if (event.code === "Enter") {
+          if (game.state === "gameover") {
+            startNewGame();
+          }
+        }
+
+        if (event.code === "KeyP") {
+          togglePause();
+        }
+      });
+
+      window.addEventListener("keyup", (event) => {
+        if (event.code === "ArrowLeft" || event.code === "KeyA") {
+          game.input.left = false;
+        }
+
+        if (event.code === "ArrowRight" || event.code === "KeyD") {
+          game.input.right = false;
+        }
+      });
+
+      canvas.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        setPointerTarget(event.clientX);
+        performAction();
+      });
+
+      canvas.addEventListener("pointermove", (event) => {
+        setPointerTarget(event.clientX);
+      });
+
+      startNewGame();
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
